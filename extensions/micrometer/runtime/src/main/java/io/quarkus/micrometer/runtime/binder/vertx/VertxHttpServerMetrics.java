@@ -190,7 +190,9 @@ public class VertxHttpServerMetrics extends VertxTcpServerMetrics
 
     /**
      * Called when the http server request couldn't complete successfully, for
-     * instance the connection was closed before the response was sent.
+     * instance the connection was closed before the response was sent. Vert.x can call it more than once for
+     * the same request, and after {@link #responseEnd}. Only the first call for a request still in flight is
+     * recorded.
      *
      * @param requestMetric a RequestMetricContext or null
      */
@@ -200,6 +202,12 @@ public class VertxHttpServerMetrics extends VertxTcpServerMetrics
             return;
         }
         log.debugf("requestReset %s", requestMetric);
+        if (!requestMetric.requestEnded()) {
+            // Vert.x reports an HTTP/2 stream reset by the client twice, on RST_STREAM and again when the stream
+            // closes.  It also reports a reset for a stream closed after its response ended, while the request side
+            // was still open.  Record a request once.
+            return;
+        }
 
         String path = requestMetric.getNormalizedUriPath(
                 config.getServerMatchPatterns(),
@@ -220,7 +228,6 @@ public class VertxHttpServerMetrics extends VertxTcpServerMetrics
                     requestsTimer.withTags(effectiveTags),
                     ctx);
         }
-        requestMetric.requestEnded();
     }
 
     private Tags effectiveTags(HttpRequestMetric requestMetric, Optional<HttpResponse> httpResponse, Tags originalTags) {

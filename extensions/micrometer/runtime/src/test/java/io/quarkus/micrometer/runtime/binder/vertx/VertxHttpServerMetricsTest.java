@@ -19,6 +19,7 @@ import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.HttpServerConfig;
 import io.vertx.core.internal.http.HttpServerRequestInternal;
 import io.vertx.core.spi.observability.HttpRequest;
+import io.vertx.core.spi.observability.HttpResponse;
 import io.vertx.ext.web.RoutingContext;
 
 public class VertxHttpServerMetricsTest {
@@ -79,7 +80,66 @@ public class VertxHttpServerMetricsTest {
         Assertions.assertNotNull(metric.httpRequest());
 
         SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        VertxHttpServerMetrics serverMetrics = serverMetrics(registry);
 
+        metric.setSample(Timer.start(registry));
+        metric.requestStarted();
+
+        serverMetrics.requestReset(metric);
+
+        Assertions.assertEquals(0, activeRequests.sum(), "activeRequests must be decremented after reset");
+        Timer timer = registry.find("http.server.requests").tag("method", "GET").timer();
+        Assertions.assertNotNull(timer, "timer must be recorded with method tag from httpRequest()");
+        Assertions.assertEquals(1, timer.count());
+    }
+
+    @Test
+    public void testRequestResetTwiceIsRecordedOnce() {
+        LongAdder activeRequests = new LongAdder();
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        VertxHttpServerMetrics serverMetrics = serverMetrics(registry);
+        HttpRequestMetric metric = startedRequest(registry, activeRequests);
+
+        // RST_STREAM, then the stream closing
+        serverMetrics.requestReset(metric);
+        serverMetrics.requestReset(metric);
+
+        Assertions.assertEquals(0, activeRequests.sum());
+        Timer timer = registry.find("http.server.requests").tag("status", "RESET").timer();
+        Assertions.assertNotNull(timer);
+        Assertions.assertEquals(1, timer.count(), "a reset request must be recorded once");
+    }
+
+    @Test
+    public void testRequestResetAfterResponseEndIsNotRecorded() {
+        LongAdder activeRequests = new LongAdder();
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        VertxHttpServerMetrics serverMetrics = serverMetrics(registry);
+        HttpRequestMetric metric = startedRequest(registry, activeRequests);
+        HttpResponse response = Mockito.mock(HttpResponse.class);
+        Mockito.when(response.statusCode()).thenReturn(200);
+
+        serverMetrics.responseEnd(metric, response, 0);
+        // the client resets the stream after the response trailers, before it ended its own side
+        serverMetrics.requestReset(metric);
+
+        Assertions.assertEquals(0, activeRequests.sum());
+        Assertions.assertEquals(1, registry.find("http.server.requests").tag("status", "200").timer().count());
+        Assertions.assertNull(registry.find("http.server.requests").tag("status", "RESET").timer(),
+                "a request whose response ended must not also be recorded as reset");
+    }
+
+    private static HttpRequestMetric startedRequest(SimpleMeterRegistry registry, LongAdder activeRequests) {
+        HttpRequest httpReq = Mockito.mock(HttpRequest.class);
+        Mockito.when(httpReq.method()).thenReturn(HttpMethod.POST);
+        Mockito.when(httpReq.uri()).thenReturn("/test");
+        HttpRequestMetric metric = new HttpRequestMetric(httpReq, activeRequests);
+        metric.setSample(Timer.start(registry));
+        metric.requestStarted();
+        return metric;
+    }
+
+    private static VertxHttpServerMetrics serverMetrics(SimpleMeterRegistry registry) {
         HttpBinderConfiguration config = Mockito.mock(HttpBinderConfiguration.class);
         Mockito.when(config.getHttpServerActiveRequestsName()).thenReturn("http.server.active.requests");
         Mockito.when(config.getHttpServerRequestsName()).thenReturn("http.server.requests");
@@ -94,19 +154,6 @@ public class VertxHttpServerMetricsTest {
                 return fn.apply(param);
             }
         };
-        VertxHttpServerMetrics serverMetrics = new VertxHttpServerMetrics(
-                registry, config, unwrapper,
-                new HttpServerConfig(), Gauges.longAdder());
-
-        metric.setSample(Timer.start(registry));
-        metric.requestStarted();
-
-        serverMetrics.requestReset(metric);
-
-        Assertions.assertEquals(0, activeRequests.sum(), "activeRequests must be decremented after reset");
-        Timer timer = registry.find("http.server.requests").tag("method", "GET").timer();
-        Assertions.assertNotNull(timer, "timer must be recorded with method tag from httpRequest()");
-        Assertions.assertEquals(1, timer.count());
+        return new VertxHttpServerMetrics(registry, config, unwrapper, new HttpServerConfig(), Gauges.longAdder());
     }
-
 }

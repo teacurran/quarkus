@@ -108,11 +108,17 @@ public class HttpRequestMetric extends RequestMetricInfo {
         }
     }
 
-    public void requestEnded() {
+    /**
+     * @return {@code true} if this call ended the request, {@code false} if the request had already ended or was
+     *         never started
+     */
+    public boolean requestEnded() {
         if (requestActive) {
             requestActive = false;
             activeRequests.decrement();
+            return true;
         }
+        return false;
     }
 
     public void setTemplatePath(String path) {
